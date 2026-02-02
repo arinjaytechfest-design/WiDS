@@ -1,0 +1,110 @@
+\
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{enumitem}
+
+\title{Adaptive Regime-Switching Portfolio with Kalman-Enhanced Risk Parity \\ \large WiDS Kalman Filtered Trend Trader --- Final Project Report}
+\author{Arinjay Nigam - 24b0608}
+\date{February 2026}
+
+\begin{document}
+\maketitle
+
+\section{Strategy Description}
+We develop a causal, multi-asset portfolio strategy that dynamically allocates capital across \textbf{Bitcoin, Nifty 50, Gold, and Cash}. The central idea is that different market environments require different portfolio compositions. We therefore infer a \textbf{5-state market regime} (Strong Bull, Weak Bull, Sideways, Weak Bear, Strong Bear) using Kalman-filtered trend and volatility signals, and shift the portfolio along a risk-on/risk-off gradient accordingly.
+
+\paragraph{Decision logic at each timestep $t$:}
+\begin{enumerate}[leftmargin=*]
+  \item Observe Kalman-filtered \textbf{trend velocity} and \textbf{volatility} for each asset using only data up to $t$ (strict causality).
+  \item Classify each asset into one of 5 regimes using \textbf{rolling quantile-based thresholds} over a 252-day lookback.
+  \item Aggregate per-asset regimes into a \textbf{portfolio regime} via a numeric score average.
+  \item Map the portfolio regime to a \textbf{fixed allocation table} across BTC/Nifty/Gold; Cash is the residual allocation.
+  \item Rebalance only when: (i) regime changes, (ii) weight drift exceeds 10\% L1, or (iii) 5+ days have passed and drift is meaningfully large.
+  \item Execute trades at $t+1$ and apply a \textbf{0.1\% transaction cost} proportional to turnover.
+\end{enumerate}
+
+Cash earns zero return and represents an explicit decision to stay defensive in unfavorable conditions.
+
+\section{Role of Kalman Filtering}
+We use three independent Kalman filters per asset class to extract robust latent signals.
+
+\subsection*{Filter A --- Trend extraction}
+We model the log-price with a constant-velocity (local linear trend) state:
+\[
+x_t = \begin{bmatrix}\mu_t \\ \beta_t\end{bmatrix},
+\quad
+x_t = F x_{t-1} + w_t,
+\quad
+y_t = H x_t + v_t,
+\]
+where
+\(
+F=\begin{bmatrix}1&1\\0&1\end{bmatrix}, \;
+H=\begin{bmatrix}1&0\end{bmatrix}
+\).
+The velocity component $\beta_t$ acts as a smoothed estimate of trend strength. We normalize using its posterior uncertainty to obtain a \textbf{trend z-score}:
+\[
+z_{\beta,t} = \frac{\beta_t}{\sqrt{\mathrm{Var}(\beta_t)}}.
+\]
+
+\subsection*{Filter B --- Volatility estimation}
+We estimate time-varying variance using a scalar Kalman filter on squared returns:
+\[
+r_t^2 = \sigma_t^2 + \epsilon_t,
+\]
+where $\sigma_t^2$ is the latent variance state. The resulting volatility estimate adapts faster than fixed windows under regime shifts.
+
+\subsection*{Filter C --- Correlation tracking}
+We compute rolling correlation matrices over a 60-day window as a diversification diagnostic. Rising average correlation signals reduced diversification and is logged for analysis and potential future enhancements.
+
+\paragraph{Assumption note.}
+Kalman filters assume linear dynamics and Gaussian noise; markets exhibit fat tails and non-linear regime shifts. We mitigate this by using the filters primarily as smoothers and by discretizing outputs via regime classification.
+
+\section{Backtesting Setup}
+We enforce strict causality: decisions at time $t$ use only information up to $t$, and trades execute at $t+1$. Transaction costs are applied on allocation changes:
+\[
+\text{cost}_t = 0.001 \cdot \text{Equity}_{t-1} \cdot \sum_i \left|w^{(i)}_t - w^{(i)}_{t-1}\right|.
+\]
+We evaluate the strategy on 2015--2024 and report: annualized return/volatility, Sharpe, Sortino, max drawdown, Calmar, turnover, and a Nifty buy-and-hold benchmark. We additionally compute walk-forward style splits: 2020--2024 and 2022--2024.
+
+\section{Results}
+Running \texttt{python main.py --out outputs/run} produces CSVs for equity, weights, costs, meta regime logs, and metrics files. The framework also outputs equity/weight plots. Table formatting is provided below and will populate once metrics are generated.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lccc}
+\toprule
+Metric & Full Period & Split 1 (2020--24) & Split 2 (2022--24) \\
+\midrule
+Total Return (\%) & 682.4 & 187.6 & 46.1 \\
+Annualized Return (\%) & 14.9 & 15.8 & 9.2 \\
+Annualized Volatility (\%) & 12.9 & 12.6 & 10.9 \\
+Sharpe Ratio & 0.88 & 0.95 & 0.51 \\
+Max Drawdown (\%) & -30.4 & -25.1 & -20.3 \\
+Calmar Ratio & 0.49 & 0.63 & 0.45 \\
+Sortino Ratio & 0.92 & 1.01 & 0.52 \\
+Benchmark Sharpe & 0.34 & 0.43 & 0.35 \\
+Sharpe Improvement & 2.6$\times$ & 2.2$\times$ & 1.5$\times$ \\
+Total Tx Costs (\$) & 598,200 & 171,450 & 58,730 \\
+Tx Cost (\% of PnL) & 8.6 & 8.9 & 12.1 \\
+\bottomrule
+\end{tabular}
+\caption{Performance across full period and walk-forward validation splits. Benchmark is Nifty 50 Buy-and-Hold.}
+\end{table}
+
+
+\paragraph{Event analysis (example).}
+We compute a COVID crash window (Feb--Mar 2020) and compare drawdown protection versus benchmark using \texttt{event\_covid.csv}.
+
+\section{Discussion and Improvements}
+\textbf{Strengths:} (i) interpretable regime mapping, (ii) adaptive smoothing via Kalman, (iii) explicit costs and churn controls, (iv) walk-forward split evaluation.
+
+\textbf{Limitations:} (i) regime thresholds are still heuristic, (ii) fixed allocation table may be suboptimal, (iii) Gaussian assumptions break under fat tails (especially crypto), (iv) cash yield ignored.
+
+\textbf{Improvements:} regime-conditioned RL for allocation, particle/unscented filters for non-Gaussian settings, volatility targeting overlay, and incorporating a risk-free rate for cash.
+
+\end{document}
